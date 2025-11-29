@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Carteira Bitcoin (demonstração)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: Arial, sans-serif; max-width:900px; margin:20px auto; }
+    input, button, textarea { padding:8px; margin:6px 0; width:100%; box-sizing:border-box; }
+    .row { display:flex; gap:10px; }
+    .col { flex:1 }
+    pre { background:#f5f5f5; padding:10px; overflow:auto }
+    .warn { color: #8b0000; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Carteira Bitcoin — DEMONSTRAÇÃO</h1>
+  <p class="warn">Somente para testes! Não use com grandes valores. Leia as instruções no topo do arquivo.</p>
+
+  <h3>1) Gerar / Importar chave</h3>
+  <div class="row">
+    <div class="col">
+      <button id="genBtn">Gerar nova chave (WIF)</button>
+    </div>
+    <div class="col">
+      <button id="clearBtn">Limpar</button>
+    </div>
+  </div>
+  <label>WIF (chave privada):</label>
+  <input id="wifInput" placeholder="Cole aqui a WIF ou gere uma nova" />
+  <label>Endereço (P2PKH por padrão):</label>
+  <input id="address" readonly />
+  <label>Rede:</label>
+  <select id="networkSelect">
+    <option value="main">Bitcoin Mainnet</option>
+    <option value="test">Bitcoin Testnet (recomendado para testes)</option>
+  </select>
+
+  <h3>2) Ver saldo</h3>
+  <button id="checkBalance">Buscar saldo e UTXOs</button>
+  <div>
+    <label>Saldo (satoshis):</label>
+    <input id="balance" readonly />
+    <label>UTXOs (JSON):</label>
+    <pre id="utxosOut">-</pre>
+  </div>
+
+  <h3>3) Enviar BTC</h3>
+  <label>Destinatário (endereço):</label>
+  <input id="toAddr" placeholder="endereço destino" />
+  <label>Valor (BTC):</label>
+  <input id="amountBTC" placeholder="por exemplo 0.0001" />
+  <label>Taxa (satoshis por vbyte) — ajuste conforme necessário:</label>
+  <input id="feeRate" value="5" />
+  <button id="sendBtn">Montar, assinar e enviar</button>
+
+  <h4>Saída / Log</h4>
+  <pre id="log">Pronto.</pre>
+
+  <!-- bibliotecas: bitcoinjs (browser bundle) e axios -->
+  <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+  <!-- bitcoinjs-lib (veja docs) -> browser bundle via unpkg/jsdelivr -->
+  <script src="https://unpkg.com/bitcoinjs-lib@5.1.1/dist/bitcoinjs.min.js"></script>
+
+  <script>
+  (function(){
+    const ECPair = bitcoinjs.ECPair;
+    const payments = bitcoinjs.payments;
+    const networks = bitcoinjs.networks;
+
+    const $ = id => document.getElementById(id);
+    const log = msg => {
+      const el = $('log');
+      el.textContent = msg + "\n\n" + el.textContent;
+    };
+
+    function satFromBtc(b) {
+      return Math.round(parseFloat(b) * 1e8);
+    }
+
+    function btcFromSat(s) {
+      return (s / 1e8).toFixed(8);
+    }
+
+    function networkObj(net) {
+      return net === 'test' ? networks.testnet : networks.bitcoin;
+    }
+
+    // gerador de chave WIF
+    $('genBtn').onclick = () => {
+      const net = $('networkSelect').value;
+      const pair = ECPair.makeRandom({ network: networkObj(net) });
+      const wif = pair.toWIF();
+      $('wifInput').value = wif;
+      const { address } = payments.p2pkh({ pubkey: pair.publicKey, network: networkObj(net) });
+      $('address').value = address;
+      log('Gerada nova WIF e endereço: ' + address);
+    };
+
+    $('clearBtn').onclick = () => {
+      $('wifInput').value = '';
+      $('address').value = '';
+      $('utxosOut').textContent = '-';
+      $('balance').value = '';
+      log('Limpo.');
+    };
+
+    // ao colar WIF, mostra endereço
+    $('wifInput').addEventListener('change', () => {
+      try {
+        const wif = $('wifInput').value.trim();
+        if(!wif) return;
+        const net = $('networkSelect').value;
+        const keyPair = ECPair.fromWIF(wif, networkObj(net));
+        const { address } = payments.p2pkh({ pubkey: keyPair.publicKey, network: networkObj(net) });
+        $('address').value = address;
+        log('Importada chave. Endereço: ' + address);
+      } catch(e) {
+        log('Erro ao importar WIF: ' + e.message);
+      }
+    });
+
+    // função para buscar UTXOs via API pública (Blockstream Esplora / mempool)
+    async function fetchUTXOs(address, net) {
+      // endpoint (Blockstream Esplora)
+      const base = net === 'test' ? 'https://blockstream.info/testnet/api' : 'https://blockstream.info/api';
+      const url = base + '/address/' + address + '/utxo';
+      const resp = await axios.get(url);
+      return resp.data; // array de {txid, vout, value, status}
+    }
+
+    $('checkBalance').onclick = async () => {
+      const address = $('address').value.trim();
+      const net = $('networkSelect').value;
+      if(!address) { log('Coloque o endereço (ou importe WIF).'); return; }
+      try {
+        log('Buscando UTXOs para ' + address + ' ...');
+        const utxos = await fetchUTXOs(address, net);
+        const sum = utxos.reduce((s,u)=>s + (u.value||0), 0);
+        $('utxosOut').textContent = JSON.stringify(utxos, null, 2);
+        $('balance').value = sum;
+        log('Saldo: ' + sum + ' sats (' + btcFromSat(sum) + ' BTC)');
+      } catch(e) {
+        log('Erro ao buscar UTXOs: ' + (e.response ? e.response.data : e.message));
+      }
+    };
+
+    // construir, assinar e broadcast
+    $('sendBtn').onclick = async () => {
+      try {
+        const net = $('networkSelect').value;
+        const network = networkObj(net);
+        const wif = $('wifInput').value.trim();
+        if(!wif) { log('Coloque sua WIF para poder assinar.'); return; }
+        const keyPair = ECPair.fromWIF(wif, network);
+        const fromAddress = payments.p2pkh({ pubkey: keyPair.publicKey, network }).address;
+        const to = $('toAddr').value.trim();
+        const amountSat = satFromBtc($('amountBTC').value || '0');
+        const feeRate = parseFloat($('feeRate').value) || 5; // sats / vbyte
+
+        if(!to || amountSat <= 0) { log('Endereço destino ou valor inválido.'); return; }
+
+        log('Buscando UTXOs para ' + fromAddress + ' ...');
+        const utxos = await fetchUTXOs(fromAddress, net);
+        if(!utxos || utxos.length === 0) { log('Sem UTXOs suficientes.'); return; }
+
+        // montar transação simples: escolher UTXOs até cobrir amount + fee (estimativa)
+        // estimativa simplificada: 10 vbytes por input (real depende de tipo); 34 vbytes por output
+        let selected = [], total = 0;
+        for(const u of utxos) {
+          selected.push(u);
+          total += u.value;
+          const estVbytes = selected.length * 148 + 2*34 + 10; // simplificado p2pkh
+          const estFee = Math.ceil(estVbytes * feeRate);
+          if(total >= amountSat + estFee) break;
+        }
+        const estVbytes = selected.length * 148 + 2*34 + 10;
+        const estimatedFee = Math.ceil(estVbytes * feeRate);
+        if(total < amountSat + estimatedFee) { log('UTXOs insuficientes. Total disponível: ' + total + ' sats, requerido: ' + (amountSat + estimatedFee)); return; }
+
+        // construir tx
+        const psbt = new bitcoinjs.Psbt({ network });
+        // adicionar inputs
+        for(const utxo of selected){
+          // precisamos do raw tx hex para inputs não-segwit. Blockstream UTXO não retorna raw tx por padrão.
+          // Usaremos a forma simplificada: pegar tx hex para cada utxo via /tx/:txid/hex
+          const txhexResp = await axios.get((net==='test'?'https://blockstream.info/testnet/api':'https://blockstream.info/api') + '/tx/' + utxo.txid + '/hex');
+          const rawHex = txhexResp.data;
+          psbt.addInput({
+            hash: utxo.txid,
+            index: utxo.vout,
+            nonWitnessUtxo: Buffer.from(rawHex, 'hex'),
+          });
+        }
+
+        // adicionar outputs: destinatário e troco (se houver)
+        const change = total - amountSat - estimatedFee;
+        psbt.addOutput({ address: to, value: amountSat });
+        if(change > 0) {
+          psbt.addOutput({ address: fromAddress, value: change });
+        }
+
+        // assinar inputs
+        for(let i=0;i<selected.length;i++){
+          psbt.signInput(i, keyPair);
+        }
+        // validar assinaturas
+        psbt.validateSignaturesOfAllInputs();
+        psbt.finalizeAllInputs();
+        const txHex = psbt.extractTransaction().toHex();
+        log('TX hex pronto: ' + txHex);
+
+        // broadcast via mempool.space (ou Blockstream / outro)
+        const broadcastUrl = (net==='test' ? 'https://mempool.space/testnet/api/tx' : 'https://mempool.space/api/tx');
+        const resp = await axios.post(broadcastUrl, txHex, { headers: { 'Content-Type': 'text/plain' } });
+        log('Transação enviada. TXID: ' + resp.data);
+      } catch(e) {
+        log('Erro no envio: ' + (e.response ? JSON.stringify(e.response.data) : e.message));
+      }
+    };
+  })();
+  </script>
+</body>
+</html>
